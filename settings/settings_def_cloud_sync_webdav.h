@@ -43,3 +43,14 @@ S_STRING(webdav_password, CLOUD_SYNC_PASSWORD,
       "Your password for your cloud storage account.")
 #endif
 #endif
+/* Descriptor and configuration rows are #ifdef HAVE_CLOUDSYNC; the string
+ * tables always carry this row via the strings pass. */
+#if defined(HAVE_CLOUDSYNC) || defined(SETTINGS_DEF_STRINGS_PASS)
+#ifndef SETTINGS_DEF_CONFIG_PASS
+S_STRING(webdav_bearer_token, CLOUD_SYNC_BEARER_TOKEN,
+      "cloud_sync_bearer_token",
+      "", SD_FLAG_ALLOW_INPUT, 0, NULL, setting_get_string_representation_password, setting_generic_action_start_default, NULL, NULL, NULL, ST_UI_TYPE_PASSWORD_LINE_EDIT,
+      "Bearer Token",
+      "Your bearer token for your cloud storage account. When set, it is used instead of the username and password.")
+#endif
+#endif

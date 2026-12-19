@@ -65,6 +65,8 @@ typedef struct
 
    bool basic;
    char *basic_auth_header;
+   char *bearer_auth_header;
+   bool bearer_auth;
    /* The last Digest header built; reused, grown only when too small */
    char *digest_header;
    size_t digest_header_cap;
@@ -146,6 +148,41 @@ static char *webdav_create_basic_auth(void)
    header[header_len++] = '\r';
    header[header_len++] = '\n';
    header[header_len]   = '\0';
+   return header;
+}
+
+static char *webdav_create_bearer_auth(void)
+{
+   static const char prefix[] = "Authorization: Bearer ";
+   const char *token = config_get_ptr()->arrays.webdav_bearer_token;
+   const char *p;
+   size_t token_len;
+   size_t prefix_len = sizeof(prefix) - 1;
+   char *header;
+
+   if (!*token)
+      return NULL;
+
+   for (p = token; *p; p++)
+      if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f)
+      {
+         RARCH_ERR("[webdav] The bearer token contains an invalid header character.\n");
+         return NULL;
+      }
+
+   token_len = strlen(token);
+   header    = (char*)malloc(prefix_len + token_len + 3);
+   if (!header)
+   {
+      RARCH_ERR("[webdav] Failed to allocate the bearer Authorization header.\n");
+      return NULL;
+   }
+
+   memcpy(header, prefix, prefix_len);
+   memcpy(header + prefix_len, token, token_len);
+   header[prefix_len + token_len]     = '\r';
+   header[prefix_len + token_len + 1] = '\n';
+   header[prefix_len + token_len + 2] = '\0';
    return header;
 }
 
@@ -544,6 +581,9 @@ static const char *webdav_get_auth_header(const char *method,
    webdav_state_t *webdav_st = webdav_state_get_ptr();
    settings_t     *settings  = config_get_ptr();
 
+   if (webdav_st->bearer_auth)
+      return webdav_st->bearer_auth_header;
+
    if (   !*settings->arrays.webdav_username
        && !*settings->arrays.webdav_password)
       return NULL;
@@ -601,7 +641,10 @@ static void webdav_log_http_failure(const char *path,
 static bool webdav_needs_reauth(http_transfer_data_t *data)
 {
    const char *h;
+   webdav_state_t *webdav_st = webdav_state_get_ptr();
 
+   if (webdav_st->bearer_auth)
+      return false;
    if (!data || data->status != 401 || !data->headers)
       return false;
 
@@ -804,8 +847,20 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    webdav_st->dirs         = NULL;
    webdav_st->dav_verified = false;
 
-   /* URL/username/password may have changed, redo auth check */
+   /* URL or credentials may have changed, redo auth check */
    webdav_st->basic = true;
+   free(webdav_st->bearer_auth_header);
+   webdav_st->bearer_auth_header = NULL;
+   webdav_st->bearer_auth = (*settings->arrays.webdav_bearer_token != '\0');
+   if (webdav_st->bearer_auth)
+   {
+      webdav_st->bearer_auth_header = webdav_create_bearer_auth();
+      if (!webdav_st->bearer_auth_header)
+      {
+         webdav_st->bearer_auth = false;
+         return false;
+      }
+   }
    auth_header      = webdav_get_auth_header(NULL, NULL);
 
    {
@@ -842,6 +897,9 @@ static bool webdav_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    if (webdav_st->basic_auth_header)
       free(webdav_st->basic_auth_header);
    webdav_st->basic_auth_header = NULL;
+   free(webdav_st->bearer_auth_header);
+   webdav_st->bearer_auth_header = NULL;
+   webdav_st->bearer_auth        = false;
 
    if (webdav_st->dirs)
       string_list_free(webdav_st->dirs);

@@ -1493,6 +1493,7 @@ typedef struct settings
       char webdav_url[NAME_MAX_LENGTH];
       char webdav_username[NAME_MAX_LENGTH];
       char webdav_password[NAME_MAX_LENGTH];
+      char webdav_bearer_token[2048];
       char google_drive_refresh_token[2048];
 #ifdef HAVE_S3
       char s3_url[NAME_MAX_LENGTH];

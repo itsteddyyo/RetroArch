@@ -185,6 +185,7 @@ static void check_token_matching(void)
 
 extern unsigned webdav_stub_stat_calls;
 extern bool     webdav_stub_stat_auth;
+extern char     webdav_stub_stat_header[256];
 extern void     webdav_stub_reset(void);
 
 static unsigned begin_completions;
@@ -205,6 +206,7 @@ static void begin_cb(void *user_data, const char *path, bool success,
 static void test_begin_probes_regardless_of_credentials(void)
 {
    settings_t *settings = config_get_ptr();
+   http_transfer_data_t challenge;
 
    strlcpy(settings->arrays.webdav_url, "http://example.invalid/dav/",
          sizeof(settings->arrays.webdav_url));
@@ -220,7 +222,48 @@ static void test_begin_probes_regardless_of_credentials(void)
    CHECK(webdav_stub_stat_calls == 1, "authenticated begin did not probe once (%u)",
          webdav_stub_stat_calls);
    CHECK(webdav_stub_stat_auth, "authenticated begin sent no Authorization header");
+   CHECK(!strncmp(webdav_stub_stat_header, "Authorization: Basic ",
+            strlen("Authorization: Basic ")),
+         "username/password auth did not send a Basic header");
    CHECK(begin_completions == 0, "begin completed without waiting for the probe");
+
+   /* A configured bearer token is preferred to username/password. */
+   strlcpy(settings->arrays.webdav_bearer_token, "token-value",
+         sizeof(settings->arrays.webdav_bearer_token));
+   webdav_stub_reset();
+   CHECK(webdav_sync_begin(begin_cb, NULL), "begin refused with bearer token");
+   CHECK(webdav_stub_stat_calls == 1, "bearer begin did not probe once (%u)",
+         webdav_stub_stat_calls);
+   CHECK(!strcmp(webdav_stub_stat_header,
+            "Authorization: Bearer token-value\r\n"),
+         "bearer token header was incorrect: \"%s\"", webdav_stub_stat_header);
+   memset(&challenge, 0, sizeof(challenge));
+   challenge.status  = 401;
+   challenge.headers = "WWW-Authenticate: Digest realm=\"dav\", nonce=\"6f2a\", qop=\"auth\"\0";
+   CHECK(!webdav_needs_reauth(&challenge),
+         "a bearer-token rejection must not retry using Digest credentials");
+   webdav_sync_end(begin_cb, NULL);
+
+   /* Ending bearer auth must leave the next sync's Basic auth intact. */
+   settings->arrays.webdav_bearer_token[0] = '\0';
+   webdav_stub_reset();
+   CHECK(webdav_sync_begin(begin_cb, NULL),
+         "begin refused after clearing the bearer token");
+   CHECK(!strncmp(webdav_stub_stat_header, "Authorization: Basic ",
+            strlen("Authorization: Basic ")),
+         "clearing the bearer token did not restore Basic authentication");
+   webdav_sync_end(begin_cb, NULL);
+
+   /* Control characters must not reach an HTTP header or fall back to
+    * anonymous/Basic authentication. */
+   strlcpy(settings->arrays.webdav_bearer_token, "bad\r\nInjected: yes",
+         sizeof(settings->arrays.webdav_bearer_token));
+   webdav_stub_reset();
+   CHECK(!webdav_sync_begin(begin_cb, NULL),
+         "begin accepted a bearer token containing a newline");
+   CHECK(webdav_stub_stat_calls == 0,
+         "invalid bearer token started an unauthenticated request");
+   settings->arrays.webdav_bearer_token[0] = '\0';
 
    /* Without. */
    settings->arrays.webdav_username[0] = '\0';
