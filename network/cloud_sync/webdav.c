@@ -30,6 +30,13 @@
 #include "../../tasks/task_file_transfer.h"
 #include "../../verbosity.h"
 
+typedef enum webdav_auth_method
+{
+   WEBDAV_AUTH_METHOD_NONE = 0,
+   WEBDAV_AUTH_METHOD_BASIC,
+   WEBDAV_AUTH_METHOD_BEARER
+} webdav_auth_method_t;
+
 typedef struct
 {
    char path[PATH_MAX_LENGTH];
@@ -63,8 +70,10 @@ typedef struct
    /* Collections this sync has already created on the server. */
    struct string_list *dirs;
 
+   webdav_auth_method_t auth_method;
    bool basic;
    char *basic_auth_header;
+   char *bearer_auth_header;
    /* The last Digest header built; reused, grown only when too small */
    char *digest_header;
    size_t digest_header_cap;
@@ -146,6 +155,41 @@ static char *webdav_create_basic_auth(void)
    header[header_len++] = '\r';
    header[header_len++] = '\n';
    header[header_len]   = '\0';
+   return header;
+}
+
+static char *webdav_create_bearer_auth(void)
+{
+   static const char prefix[] = "Authorization: Bearer ";
+   const char *token = config_get_ptr()->arrays.webdav_bearer_token;
+   const char *p;
+   size_t token_len;
+   size_t prefix_len = sizeof(prefix) - 1;
+   char *header;
+
+   if (!*token)
+      return NULL;
+
+   for (p = token; *p; p++)
+      if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f)
+      {
+         RARCH_ERR("[webdav] The bearer token contains an invalid header character.\n");
+         return NULL;
+      }
+
+   token_len = strlen(token);
+   header    = (char*)malloc(prefix_len + token_len + 3);
+   if (!header)
+   {
+      RARCH_ERR("[webdav] Failed to allocate the bearer Authorization header.\n");
+      return NULL;
+   }
+
+   memcpy(header, prefix, prefix_len);
+   memcpy(header + prefix_len, token, token_len);
+   header[prefix_len + token_len]     = '\r';
+   header[prefix_len + token_len + 1] = '\n';
+   header[prefix_len + token_len + 2] = '\0';
    return header;
 }
 
@@ -542,20 +586,26 @@ static const char *webdav_get_auth_header(const char *method,
       const char *url)
 {
    webdav_state_t *webdav_st = webdav_state_get_ptr();
-   settings_t     *settings  = config_get_ptr();
 
-   if (   !*settings->arrays.webdav_username
-       && !*settings->arrays.webdav_password)
-      return NULL;
-
-   if (webdav_st->basic)
+   switch (webdav_st->auth_method)
    {
-      if (!webdav_st->basic_auth_header)
-         webdav_st->basic_auth_header = webdav_create_basic_auth();
-      return webdav_st->basic_auth_header;
+      case WEBDAV_AUTH_METHOD_NONE:
+         return NULL;
+      case WEBDAV_AUTH_METHOD_BEARER:
+         if (!webdav_st->bearer_auth_header)
+            webdav_st->bearer_auth_header = webdav_create_bearer_auth();
+         return webdav_st->bearer_auth_header;
+      case WEBDAV_AUTH_METHOD_BASIC:
+         if (webdav_st->basic)
+         {
+            if (!webdav_st->basic_auth_header)
+               webdav_st->basic_auth_header = webdav_create_basic_auth();
+            return webdav_st->basic_auth_header;
+         }
+         return webdav_create_digest_auth_header(method, url);
    }
 
-   return webdav_create_digest_auth_header(method, url);
+   return NULL;
 }
 
 static void webdav_log_http_failure(const char *path,
@@ -601,26 +651,34 @@ static void webdav_log_http_failure(const char *path,
 static bool webdav_needs_reauth(http_transfer_data_t *data)
 {
    const char *h;
+   webdav_state_t *webdav_st = webdav_state_get_ptr();
 
-   if (!data || data->status != 401 || !data->headers)
-      return false;
-
-   for (h = net_http_header_next(data->headers, NULL); h;
-         h = net_http_header_next(data->headers, h))
+   switch (webdav_st->auth_method)
    {
-      /* Header names are case-insensitive (RFC 9110 5.1), and the
-       * emscripten backend gets them from the browser, which
-       * lower-cases them.  The offset skipped by
-       * webdav_create_digest_auth() below is a fixed length, so
-       * matching case-insensitively here stays correct. */
-      if (!string_starts_with_case_insensitive(h,
-               "WWW-Authenticate: Digest "))
-         continue;
+      case WEBDAV_AUTH_METHOD_NONE:
+      case WEBDAV_AUTH_METHOD_BEARER:
+         return false;
+      case WEBDAV_AUTH_METHOD_BASIC:
+         if (!data || data->status != 401 || !data->headers)
+            return false;
 
-      RARCH_DBG("[webdav] Found WWW-Authenticate: Digest header\n");
-      if (webdav_create_digest_auth(h))
-         return true;
-      RARCH_WARN("[webdav] Failure creating WWW-Authenticate: Digest header\n");
+         for (h = net_http_header_next(data->headers, NULL); h;
+               h = net_http_header_next(data->headers, h))
+         {
+            /* Header names are case-insensitive (RFC 9110 5.1), and the
+             * emscripten backend gets them from the browser, which
+             * lower-cases them.  The offset skipped by
+             * webdav_create_digest_auth() below is a fixed length, so
+             * matching case-insensitively here stays correct. */
+            if (!string_starts_with_case_insensitive(h,
+                     "WWW-Authenticate: Digest "))
+               continue;
+
+            RARCH_DBG("[webdav] Found WWW-Authenticate: Digest header\n");
+            if (webdav_create_digest_auth(h))
+               return true;
+            RARCH_WARN("[webdav] Failure creating WWW-Authenticate: Digest header\n");
+         }
    }
 
    return false;
@@ -804,9 +862,21 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    webdav_st->dirs         = NULL;
    webdav_st->dav_verified = false;
 
-   /* URL/username/password may have changed, redo auth check */
+   /* URL or credentials may have changed, redo auth check */
    webdav_st->basic = true;
+   free(webdav_st->bearer_auth_header);
+   webdav_st->bearer_auth_header = NULL;
+   if (*settings->arrays.webdav_bearer_token)
+      webdav_st->auth_method = WEBDAV_AUTH_METHOD_BEARER;
+   else if (   *settings->arrays.webdav_username
+            || *settings->arrays.webdav_password)
+      webdav_st->auth_method = WEBDAV_AUTH_METHOD_BASIC;
+   else
+      webdav_st->auth_method = WEBDAV_AUTH_METHOD_NONE;
+
    auth_header      = webdav_get_auth_header(NULL, NULL);
+   if (webdav_st->auth_method != WEBDAV_AUTH_METHOD_NONE && !auth_header)
+      return false;
 
    {
       webdav_cb_state_t *webdav_cb_st = (webdav_cb_state_t*)calloc(1, sizeof(webdav_cb_state_t));
@@ -824,7 +894,7 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
        * skipping the probe leaves every upload into an existing
        * directory failing on that 405. */
       if (!auth_header)
-         RARCH_LOG("[webdav] No username or password configured for %s, continuing anonymously.\n",
+         RARCH_LOG("[webdav] No credentials configured for %s, continuing anonymously.\n",
                webdav_st->url);
 
       task_push_webdav_stat(webdav_st->url, true, auth_header, webdav_stat_cb, webdav_cb_st);
@@ -842,6 +912,9 @@ static bool webdav_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    if (webdav_st->basic_auth_header)
       free(webdav_st->basic_auth_header);
    webdav_st->basic_auth_header = NULL;
+   free(webdav_st->bearer_auth_header);
+   webdav_st->bearer_auth_header = NULL;
+   webdav_st->auth_method        = WEBDAV_AUTH_METHOD_NONE;
 
    if (webdav_st->dirs)
       string_list_free(webdav_st->dirs);

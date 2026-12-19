@@ -469,6 +469,7 @@ int main(void)
    strlcpy(settings->arrays.webdav_password, "wrong",
          sizeof(settings->arrays.webdav_password));
    strlcpy(webdav_st->url, "http://127.0.0.1/dav/", sizeof(webdav_st->url));
+   webdav_st->auth_method = WEBDAV_AUTH_METHOD_BASIC;
 
    /* one-line header block: the line, its NUL, the closing NUL */
    strlcpy(headers, digest_header, sizeof(headers) - 1);

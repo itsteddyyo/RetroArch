@@ -1241,6 +1241,7 @@ static const char *config_sensitive_keys[] = {
    "cheevos_token",
    "webdav_username",
    "webdav_password",
+   "webdav_bearer_token",
    "google_drive_refresh_token",
    "access_key_id",
    "secret_access_key",
@@ -2204,6 +2205,7 @@ static struct config_array_setting *populate_settings_array(
    SETTING_ARRAY("webdav_url",                            settings->arrays.webdav_url, false, NULL, true);
    SETTING_ARRAY_SENSITIVE("webdav_username",             settings->arrays.webdav_username, false, NULL, true);
    SETTING_ARRAY_SENSITIVE("webdav_password",             settings->arrays.webdav_password, false, NULL, true);
+   SETTING_ARRAY_SENSITIVE("webdav_bearer_token",         settings->arrays.webdav_bearer_token, false, NULL, true);
    SETTING_ARRAY_SENSITIVE("google_drive_refresh_token",  settings->arrays.google_drive_refresh_token, false, NULL, true);
 #ifdef HAVE_S3
    SETTING_ARRAY("s3_url",                                settings->arrays.s3_url, false, NULL, true);

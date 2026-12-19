@@ -69,11 +69,13 @@ static void unreachable(const char *what)
  * one. */
 unsigned webdav_stub_stat_calls = 0;
 bool     webdav_stub_stat_auth  = false;
+char     webdav_stub_stat_header[256];
 
 void webdav_stub_reset(void)
 {
    webdav_stub_stat_calls = 0;
    webdav_stub_stat_auth  = false;
+   webdav_stub_stat_header[0] = '\0';
 }
 
 void *task_push_webdav_stat(const char *url, bool head,
@@ -82,6 +84,9 @@ void *task_push_webdav_stat(const char *url, bool head,
    (void)url; (void)head; (void)cb;
    webdav_stub_stat_calls++;
    webdav_stub_stat_auth = (headers != NULL);
+   if (headers)
+      snprintf(webdav_stub_stat_header, sizeof(webdav_stub_stat_header),
+            "%s", headers);
    /* The caller owns this until the task completes; nothing here does,
     * so release it now and keep the harness leak-clean under ASan. */
    free(user_data);
